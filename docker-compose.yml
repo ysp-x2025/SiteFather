@@ -1,0 +1,22 @@
+services:
+  site-father:
+    build: .
+    container_name: site-father
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - APP_URL=${APP_URL}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TELEGRAM_BOT_USERNAME=${TELEGRAM_BOT_USERNAME}
+      - ALLOW_BROWSER_DEV_AUTH=false
+      - DATABASE_PATH=/app/storage/site-father.db
+      - STORAGE_ROOT=/app/storage
+      - MAX_UPLOAD_MB=20
+    volumes:
+      - site_father_storage:/app/storage
+
+volumes:
+  site_father_storage:

@@ -1,0 +1,6 @@
+{
+  "name": "Site Father",
+  "description": "Telegram Website Hosting Platform — Create, publish, and manage HTML websites directly through Telegram.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
