@@ -10,7 +10,8 @@ services:
       - PORT=3000
       - APP_URL=${APP_URL}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
-      - TELEGRAM_BOT_USERNAME=${TELEGRAM_BOT_USERNAME}
+      - CF_ACCOUNT_ID=${CF_ACCOUNT_ID}
+      - CF_API_TOKEN=${CF_API_TOKEN}
       - ALLOW_BROWSER_DEV_AUTH=false
       - DATABASE_PATH=/app/storage/site-father.db
       - STORAGE_ROOT=/app/storage

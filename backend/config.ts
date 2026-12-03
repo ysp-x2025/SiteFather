@@ -27,11 +27,11 @@ export const config = {
   hostingProvider: (rawProvider === 'cloudflare_pages' || rawProvider === 'local'
     ? rawProvider
     : 'auto') as 'auto' | 'local' | 'cloudflare_pages',
-  cfAccountId: (process.env.CF_ACCOUNT_ID ?? process.env.R2_ACCOUNT_ID ?? '').trim(),
+  cfAccountId: (process.env.CF_ACCOUNT_ID ?? '').trim(),
   cfApiToken: (process.env.CF_API_TOKEN ?? '').trim(),
   databasePath: process.env.DATABASE_PATH ?? path.resolve(process.cwd(), 'storage', 'site-father.db'),
   storageRoot: path.resolve(process.env.STORAGE_ROOT ?? path.resolve(process.cwd(), 'storage')),
-  storageDriver: (process.env.STORAGE_DRIVER ?? 'local') as 'local' | 'r2',
+  storageDriver: 'local' as const,
   maxUploadBytes: (Number.isFinite(rawMaxUploadMb) ? rawMaxUploadMb : 20) * 1024 * 1024,
   maxUncompressedZipBytes: 40 * 1024 * 1024,
   maxZipFiles: 250,
@@ -40,7 +40,7 @@ export const config = {
 
 export function isCloudflarePagesConfigured(): boolean {
   return Boolean(
-    (process.env.CF_ACCOUNT_ID ?? process.env.R2_ACCOUNT_ID ?? config.cfAccountId).trim() &&
+    (process.env.CF_ACCOUNT_ID ?? config.cfAccountId).trim() &&
       (process.env.CF_API_TOKEN ?? config.cfApiToken).trim()
   );
 }
@@ -53,7 +53,7 @@ export function shouldUseCloudflarePages(): boolean {
 }
 
 export function getCloudflareCredentials(): { accountId: string; apiToken: string } {
-  const accountId = (process.env.CF_ACCOUNT_ID ?? process.env.R2_ACCOUNT_ID ?? config.cfAccountId).trim();
+  const accountId = (process.env.CF_ACCOUNT_ID ?? config.cfAccountId).trim();
   const apiToken = (process.env.CF_API_TOKEN ?? config.cfApiToken).trim();
   return { accountId, apiToken };
 }
