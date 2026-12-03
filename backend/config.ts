@@ -4,8 +4,8 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-const rawPort = Number.parseInt(process.env.PORT ?? '3000', 10);
-const rawMaxUploadMb = Number.parseInt(process.env.MAX_UPLOAD_MB ?? '20', 10);
+const rawPort = Number.parseInt((process.env.PORT ?? '').trim() || '3000', 10);
+const rawMaxUploadMb = Number.parseInt((process.env.MAX_UPLOAD_MB ?? '').trim() || '20', 10);
 
 const sessionSecret =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
@@ -15,24 +15,31 @@ const sessionSecret =
 const rawProvider = (process.env.HOSTING_PROVIDER ?? 'auto').trim().toLowerCase();
 
 export const config = {
-  port: Number.isFinite(rawPort) ? rawPort : 3000,
-  nodeEnv: process.env.NODE_ENV ?? 'development',
-  appUrl: (process.env.APP_URL ?? '').replace(/\/+$/, ''),
-  publicSitesBaseUrl: (process.env.PUBLIC_SITES_BASE_URL ?? '').replace(/\/+$/, ''),
+  port: Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 3000,
+  nodeEnv: (process.env.NODE_ENV ?? '').trim() || 'development',
+  appUrl: (process.env.APP_URL ?? '').trim().replace(/\/+$/, ''),
+  publicSitesBaseUrl: (process.env.PUBLIC_SITES_BASE_URL ?? '').trim().replace(/\/+$/, ''),
   telegramBotToken: (process.env.TELEGRAM_BOT_TOKEN ?? '').trim(),
   telegramBotUsername: (process.env.TELEGRAM_BOT_USERNAME ?? '').trim().replace(/^@/, ''),
   allowBrowserDevAuth:
     process.env.ALLOW_BROWSER_DEV_AUTH !== 'false' &&
-    !(process.env.NODE_ENV === 'production' && Boolean((process.env.TELEGRAM_BOT_TOKEN ?? '').trim())),
+    !(
+      (process.env.NODE_ENV ?? '').trim() === 'production' &&
+      Boolean((process.env.TELEGRAM_BOT_TOKEN ?? '').trim())
+    ),
   hostingProvider: (rawProvider === 'cloudflare_pages' || rawProvider === 'local'
     ? rawProvider
     : 'auto') as 'auto' | 'local' | 'cloudflare_pages',
   cfAccountId: (process.env.CF_ACCOUNT_ID ?? '').trim(),
   cfApiToken: (process.env.CF_API_TOKEN ?? '').trim(),
-  databasePath: process.env.DATABASE_PATH ?? path.resolve(process.cwd(), 'storage', 'site-father.db'),
-  storageRoot: path.resolve(process.env.STORAGE_ROOT ?? path.resolve(process.cwd(), 'storage')),
+  databasePath:
+    (process.env.DATABASE_PATH ?? '').trim() ||
+    path.resolve(process.cwd(), 'storage', 'site-father.db'),
+  storageRoot: path.resolve(
+    (process.env.STORAGE_ROOT ?? '').trim() || path.resolve(process.cwd(), 'storage')
+  ),
   storageDriver: 'local' as const,
-  maxUploadBytes: (Number.isFinite(rawMaxUploadMb) ? rawMaxUploadMb : 20) * 1024 * 1024,
+  maxUploadBytes: (Number.isFinite(rawMaxUploadMb) && rawMaxUploadMb > 0 ? rawMaxUploadMb : 20) * 1024 * 1024,
   maxUncompressedZipBytes: 40 * 1024 * 1024,
   maxZipFiles: 250,
   sessionSecret,

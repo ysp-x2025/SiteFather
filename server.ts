@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { config } from './backend/config.ts';
 import { apiRateLimiter } from './backend/middleware/rateLimit.ts';
@@ -61,7 +62,7 @@ export async function createServerApp(): Promise<express.Express> {
     }
   );
 
-  // Frontend serving (Vite dev middleware in dev, static dist/ in prod)
+  // Frontend serving (Vite dev middleware in dev, static dist/ in non-dev)
   if (config.nodeEnv === 'development') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -69,12 +70,16 @@ export async function createServerApp(): Promise<express.Express> {
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else if (config.nodeEnv === 'production') {
+  } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));
+      });
+    } else if (config.nodeEnv !== 'test') {
+      app.get('/', (_req, res) => {
+        res.status(200).json({ ok: true, service: 'site-father' });
       });
     }
   }
@@ -82,22 +87,35 @@ export async function createServerApp(): Promise<express.Express> {
   return app;
 }
 
+const currentFile = fileURLToPath(import.meta.url);
 const isDirectExecution =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(currentFile);
 
 if (isDirectExecution) {
-  const app = await createServerApp();
-  const server = app.listen(config.port, '0.0.0.0', () => {
-    console.log(`[Site Father] Server listening on http://0.0.0.0:${config.port}`);
-  });
+  try {
+    const app = await createServerApp();
+    const server = app.listen(config.port, '0.0.0.0', () => {
+      console.log(`[Site Father] Server listening on http://0.0.0.0:${config.port}`);
+    });
 
-  void startTelegramBot();
+    void startTelegramBot().catch((err) => {
+      console.error('[Site Father Bot] Startup error:', err);
+    });
 
-  const shutdown = () => {
-    stopTelegramBot();
-    closeDb();
-    server.close(() => process.exit(0));
-  };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+    const shutdown = () => {
+      stopTelegramBot();
+      try {
+        closeDb();
+      } catch {
+        // Ignore close errors during shutdown
+      }
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 3000).unref();
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+  } catch (err) {
+    console.error('[Site Father] Fatal startup error:', err);
+    process.exit(1);
+  }
 }

@@ -5,12 +5,11 @@ import { createWebsite, listWebsitesByOwner } from '../backend/services/websiteS
 import { sanitizeSlugInput } from '../backend/validators/siteValidator.ts';
 
 let botInstance: Telegraf | null = null;
+let botStopping = false;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
 function getMiniAppUrl(): string {
   const base = resolveBaseUrl();
-  if (base.startsWith('https://')) {
-    return base;
-  }
   return base;
 }
 
@@ -28,7 +27,14 @@ export async function startTelegramBot(): Promise<Telegraf | null> {
     return null;
   }
 
+  botStopping = false;
   const bot = new Telegraf(config.telegramBotToken);
+  botInstance = bot;
+
+  bot.catch((err) => {
+    console.error('[Site Father Bot] Update handler error:', err);
+  });
+
   const miniAppUrl = getMiniAppUrl();
   const hasHttpsMiniApp = miniAppUrl.startsWith('https://');
 
@@ -230,20 +236,48 @@ export async function startTelegramBot(): Promise<Telegraf | null> {
         `[Site Father Bot] APP_URL (${miniAppUrl}) is not HTTPS; setChatMenuButton skipped until HTTPS URL is configured.`
       );
     }
-
-    await bot.launch();
-    botInstance = bot;
-    console.log('[Site Father Bot] Telegraf bot started and polling.');
   } catch (err) {
-    console.error('[Site Father Bot] Failed to start Telegram bot:', err);
+    console.error('[Site Father Bot] Failed to register commands/menu button:', err);
   }
 
+  const launchWithRetry = (attempt = 0) => {
+    if (botStopping) return;
+    bot
+      .launch({}, () => {
+        console.log('[Site Father Bot] Telegraf bot started and polling.');
+      })
+      .catch((err: unknown) => {
+        if (botStopping) return;
+        const message = err instanceof Error ? err.message : String(err);
+        const isConflict = message.includes('409') || message.includes('Conflict');
+        if (isConflict && attempt < 10) {
+          const delayMs = Math.min(15000, 3000 + attempt * 2000);
+          console.warn(
+            `[Site Father Bot] Polling conflict (409); retrying in ${Math.round(delayMs / 1000)}s...`
+          );
+          retryTimer = setTimeout(() => launchWithRetry(attempt + 1), delayMs);
+          return;
+        }
+        console.error('[Site Father Bot] Polling stopped:', message);
+      });
+  };
+
+  launchWithRetry(0);
   return botInstance;
 }
 
 export function stopTelegramBot(): void {
+  botStopping = true;
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
   if (botInstance) {
-    botInstance.stop('SIGTERM');
+    try {
+      botInstance.stop('SIGTERM');
+    } catch {
+      // Ignore if polling has not started yet
+    }
     botInstance = null;
   }
 }
