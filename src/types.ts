@@ -12,8 +12,13 @@ export interface WebsiteSummary {
   display_name: string;
   description: string;
   slug: string;
+  pages_id: string;
+  cf_project_name: string | null;
+  cf_deployment_id: string | null;
   icon_url: string | null;
   hosting_url: string;
+  target_pages_url: string;
+  hosting_provider: 'cloudflare_pages' | 'local';
   status: 'published' | 'paused' | 'draft';
   created_at: string;
   updated_at: string;
@@ -51,4 +56,6 @@ export interface HealthInfo {
   allowBrowserDevAuth: boolean;
   botUsername: string;
   storageDriver: string;
+  cloudflarePagesConfigured: boolean;
+  hostingProvider: 'cloudflare_pages' | 'local';
 }

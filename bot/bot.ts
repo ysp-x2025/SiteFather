@@ -175,7 +175,7 @@ export async function startTelegramBot(): Promise<Telegraf | null> {
         throw new Error('Failed to download file from Telegram.');
       }
       const buffer = Buffer.from(await response.arrayBuffer());
-      const website = createWebsite({
+      const website = await createWebsite({
         ownerId: user.id,
         displayName,
         description: 'Published via Site Father Telegram Bot',

@@ -16,6 +16,7 @@ import { triggerHaptic } from '../lib/telegram.ts';
 import type { WebsiteDetail } from '../types.ts';
 
 interface ScreenCreateWebsiteProps {
+  cloudflarePagesConfigured: boolean;
   onBack: () => void;
   onCreated: (website: WebsiteDetail) => void;
 }
@@ -28,7 +29,11 @@ function toSlugDraft(value: string): string {
     .replace(/^-+/, '');
 }
 
-export function ScreenCreateWebsite({ onBack, onCreated }: ScreenCreateWebsiteProps) {
+export function ScreenCreateWebsite({
+  cloudflarePagesConfigured,
+  onBack,
+  onCreated,
+}: ScreenCreateWebsiteProps) {
   const [displayName, setDisplayName] = useState('');
   const [description, setDescription] = useState('');
   const [slug, setSlug] = useState('');
@@ -373,10 +378,22 @@ export function ScreenCreateWebsite({ onBack, onCreated }: ScreenCreateWebsitePr
               )}
             </div>
             <div className="px-1 flex flex-col gap-0.5">
-              <span className="text-[12px] font-mono text-[#8b9bab] truncate">
-                {originPreview}
-                {slug.trim().replace(/-+$/, '') || 'myportfolio'}
-              </span>
+              {cloudflarePagesConfigured ? (
+                <span className="text-[12px] font-mono text-[#8b9bab] truncate">
+                  https://{slug.trim().replace(/-+$/, '') || 'myportfolio'}-&lt;id&gt;.pages.dev
+                </span>
+              ) : (
+                <>
+                  <span className="text-[12px] font-mono text-[#8b9bab] truncate">
+                    {originPreview}
+                    {slug.trim().replace(/-+$/, '') || 'myportfolio'}
+                  </span>
+                  <span className="text-[11px] text-[#788898]">
+                    Target Pages format: https://{slug.trim().replace(/-+$/, '') || 'myportfolio'}
+                    -&lt;id&gt;.pages.dev (connect Cloudflare credentials to deploy to *.pages.dev)
+                  </span>
+                </>
+              )}
               {slug.trim() && !slugStatus.checking && slugStatus.message && (
                 <span className="text-[12px] text-[#ef5350]">{slugStatus.message}</span>
               )}

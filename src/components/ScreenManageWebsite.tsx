@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import {
   downloadAuthenticatedFile,
+  publishWebsiteToPagesRequest,
   updateWebsiteIconRequest,
   updateWebsiteInfoRequest,
   updateWebsiteSettingsRequest,
@@ -45,6 +46,7 @@ import { VersionHistoryModal } from './VersionHistoryModal.tsx';
 
 interface ScreenManageWebsiteProps {
   website: WebsiteDetail;
+  cloudflarePagesConfigured: boolean;
   onBack: () => void;
   onUpdated: (updated: WebsiteDetail) => void;
   onDeleteConfirm: (website: WebsiteDetail) => Promise<void>;
@@ -63,6 +65,7 @@ type ActiveDialog =
 
 export function ScreenManageWebsite({
   website,
+  cloudflarePagesConfigured,
   onBack,
   onUpdated,
   onDeleteConfirm,
@@ -194,6 +197,28 @@ export function ScreenManageWebsite({
       setBanner({
         type: 'error',
         text: err instanceof Error ? err.message : 'Failed to download HTML source.',
+      });
+    } finally {
+      setBusyMessage(null);
+    }
+  };
+
+  const handlePublishToPages = async () => {
+    setBusyMessage('Deploying to Cloudflare Pages (*.pages.dev)...');
+    setBanner(null);
+    try {
+      const updated = await publishWebsiteToPagesRequest(website.id);
+      onUpdated(updated);
+      triggerHaptic('success');
+      setBanner({
+        type: 'success',
+        text: `Published live to ${updated.hosting_url}`,
+      });
+    } catch (err) {
+      triggerHaptic('error');
+      setBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to deploy to Cloudflare Pages.',
       });
     } finally {
       setBusyMessage(null);
@@ -469,6 +494,34 @@ export function ScreenManageWebsite({
                 )}
               </button>
             </div>
+
+            {website.hosting_provider !== 'cloudflare_pages' && (
+              <div className="px-4 py-3 bg-[#1a2430] border-t border-[#17212b] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="text-[12px] text-[#8b9bab]">
+                    Cloudflare Pages target:{' '}
+                    <span className="font-mono text-[#cfd8e3] break-all">
+                      {website.target_pages_url}
+                    </span>
+                  </div>
+                  {!cloudflarePagesConfigured && (
+                    <div className="text-[11px] text-[#788898] mt-0.5">
+                      Set CF_ACCOUNT_ID and CF_API_TOKEN in server environment to publish live to
+                      *.pages.dev.
+                    </div>
+                  )}
+                </div>
+                {cloudflarePagesConfigured && (
+                  <button
+                    type="button"
+                    onClick={() => void handlePublishToPages()}
+                    className="h-9 px-3.5 rounded-lg bg-[#2ea6ff] hover:bg-[#3cb0ff] text-white text-[13px] font-medium shrink-0 cursor-pointer"
+                  >
+                    Deploy to *.pages.dev
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </section>
 

@@ -169,7 +169,11 @@ export function ScreenMyHosting({
                     {site.display_name}
                   </div>
                   <div className="flex items-center gap-1.5 text-[13px] text-[#8b9bab] truncate">
-                    <span className="font-mono truncate">/s/{site.slug}</span>
+                    <span className="font-mono truncate">
+                      {site.hosting_provider === 'cloudflare_pages'
+                        ? site.hosting_url.replace(/^https?:\/\//, '')
+                        : `/s/${site.slug}`}
+                    </span>
                     {site.status === 'paused' && (
                       <>
                         <span aria-hidden="true">·</span>

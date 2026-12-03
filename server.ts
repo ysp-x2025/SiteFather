@@ -21,7 +21,8 @@ export async function createServerApp(): Promise<express.Express> {
   app.use(express.urlencoded({ extended: true, limit: '8mb' }));
 
   // Health endpoint
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
+    const { isCloudflarePagesConfigured, shouldUseCloudflarePages } = await import('./backend/config.ts');
     res.json({
       ok: true,
       service: 'site-father',
@@ -29,6 +30,8 @@ export async function createServerApp(): Promise<express.Express> {
       allowBrowserDevAuth: config.allowBrowserDevAuth,
       botUsername: config.telegramBotUsername,
       storageDriver: config.storageDriver,
+      cloudflarePagesConfigured: isCloudflarePagesConfigured(),
+      hostingProvider: shouldUseCloudflarePages() ? 'cloudflare_pages' : 'local',
     });
   });
 

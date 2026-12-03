@@ -6,6 +6,7 @@ import { ScreenMyHosting } from './components/ScreenMyHosting.tsx';
 import {
   authenticateSession,
   deleteWebsiteRequest,
+  fetchHealth,
   getWebsiteDetail,
   listWebsites,
 } from './lib/api.ts';
@@ -18,6 +19,7 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [cloudflarePagesConfigured, setCloudflarePagesConfigured] = useState(false);
 
   const [websites, setWebsites] = useState<WebsiteSummary[]>([]);
   const [loadingSites, setLoadingSites] = useState(false);
@@ -48,9 +50,13 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const auth = await authenticateSession();
+        const [auth, health] = await Promise.all([
+          authenticateSession(),
+          fetchHealth().catch(() => null),
+        ]);
         if (cancelled) return;
         setUser(auth.user);
+        setCloudflarePagesConfigured(Boolean(health?.cloudflarePagesConfigured));
         await refreshWebsites('');
       } catch (err) {
         if (cancelled) return;
@@ -186,6 +192,7 @@ export default function App() {
         >
           {screen === 'create_website' ? (
             <ScreenCreateWebsite
+              cloudflarePagesConfigured={cloudflarePagesConfigured}
               onBack={() => setScreen('my_hosting')}
               onCreated={(created) => void handleCreated(created)}
             />
@@ -197,6 +204,7 @@ export default function App() {
             ) : selectedWebsite ? (
               <ScreenManageWebsite
                 website={selectedWebsite}
+                cloudflarePagesConfigured={cloudflarePagesConfigured}
                 onBack={() => setScreen('my_hosting')}
                 onUpdated={(updated) => void handleUpdated(updated)}
                 onDeleteConfirm={handleDelete}

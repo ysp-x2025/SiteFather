@@ -1,8 +1,19 @@
 import { getDb } from '../../database/db.ts';
+import {
+  deleteCloudflarePagesProject,
+  deployWebsiteStorageToCloudflarePages,
+} from '../../hosting/publisher/cloudflarePagesPublisher.ts';
 import { createSitePreviewToken } from '../../hosting/publisher/siteRouter.ts';
 import { extractUploadedWebsiteFiles } from '../../hosting/publisher/zipExtractor.ts';
 import { storageProvider } from '../../hosting/storage/localStorageProvider.ts';
-import { buildHostingUrl } from '../config.ts';
+import {
+  buildLocalHostingUrl,
+  buildPagesDevUrl,
+  buildPagesProjectName,
+  generatePagesShortId,
+  isCloudflarePagesConfigured,
+  shouldUseCloudflarePages,
+} from '../config.ts';
 import {
   validateCustomDomain,
   validateDescription,
@@ -17,11 +28,19 @@ export interface WebsiteRow {
   display_name: string;
   description: string;
   slug: string;
+  pages_id: string;
+  cf_project_name: string | null;
+  cf_deployment_id: string | null;
   icon_url: string | null;
   hosting_url: string;
   status: 'published' | 'paused' | 'draft';
   created_at: string;
   updated_at: string;
+}
+
+export interface WebsiteSummaryView extends WebsiteRow {
+  target_pages_url: string;
+  hosting_provider: 'cloudflare_pages' | 'local';
 }
 
 export interface WebsiteFileRow {
@@ -42,7 +61,7 @@ export interface WebsiteVersionRow {
   created_at: string;
 }
 
-export interface WebsiteDetail extends WebsiteRow {
+export interface WebsiteDetail extends WebsiteSummaryView {
   files: WebsiteFileRow[];
   versions: WebsiteVersionRow[];
   settings: Record<string, string>;
@@ -57,11 +76,85 @@ const DEFAULT_SETTINGS: Record<string, string> = {
   custom_domain: '',
 };
 
+function ensureWebsitePagesId(row: WebsiteRow): string {
+  if (row.pages_id && row.pages_id.trim()) {
+    return row.pages_id.trim();
+  }
+  const newPagesId = generatePagesShortId(6);
+  const db = getDb();
+  db.prepare('UPDATE websites SET pages_id = ? WHERE id = ?').run(newPagesId, row.id);
+  return newPagesId;
+}
+
+function enrichWebsiteRow(row: WebsiteRow, reqHost?: string, reqProto?: string): WebsiteSummaryView {
+  const pagesId = ensureWebsitePagesId(row);
+  const targetPagesUrl = buildPagesDevUrl(row.slug, pagesId);
+  const isPagesDeployed = Boolean(row.cf_deployment_id && row.hosting_url.endsWith('.pages.dev'));
+  const resolvedHostingUrl = isPagesDeployed
+    ? row.hosting_url
+    : buildLocalHostingUrl(row.slug, reqHost, reqProto);
+
+  return {
+    ...row,
+    pages_id: pagesId,
+    hosting_url: resolvedHostingUrl,
+    target_pages_url: targetPagesUrl,
+    hosting_provider: isPagesDeployed ? 'cloudflare_pages' : 'local',
+  };
+}
+
+async function maybeDeployToCloudflarePages(websiteId: number): Promise<void> {
+  if (!shouldUseCloudflarePages()) {
+    return;
+  }
+
+  if (!isCloudflarePagesConfigured()) {
+    throw new Error(
+      'Cloudflare Pages is enabled, but CF_ACCOUNT_ID and CF_API_TOKEN are not configured.'
+    );
+  }
+
+  const db = getDb();
+  const row = db
+    .prepare(
+      'SELECT id, owner_id, display_name, description, slug, pages_id, cf_project_name, cf_deployment_id, icon_url, hosting_url, status, created_at, updated_at FROM websites WHERE id = ?'
+    )
+    .get(websiteId) as WebsiteRow | undefined;
+
+  if (!row) return;
+
+  const pagesId = ensureWebsitePagesId(row);
+  const desiredProjectName = buildPagesProjectName(row.slug, pagesId);
+  const previousProjectName = row.cf_project_name;
+
+  const settings = getWebsiteSettingsMap(row.id);
+  const cacheMaxAge = Number.parseInt(settings.cache_max_age || '60', 10);
+
+  const result = await deployWebsiteStorageToCloudflarePages({
+    websiteId: row.id,
+    projectName: desiredProjectName,
+    iconUrl: row.icon_url,
+    status: row.status,
+    visibility: settings.visibility || 'public',
+    cacheMaxAgeSeconds: Number.isFinite(cacheMaxAge) ? cacheMaxAge : 60,
+  });
+
+  db.prepare(
+    `UPDATE websites
+     SET cf_project_name = ?, cf_deployment_id = ?, hosting_url = ?, updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(result.projectName, result.deploymentId, result.hostingUrl, row.id);
+
+  if (previousProjectName && previousProjectName !== desiredProjectName) {
+    await deleteCloudflarePagesProject(previousProjectName);
+  }
+}
+
 export function getWebsiteBySlug(slug: string): WebsiteRow | null {
   const db = getDb();
   const row = db
     .prepare(
-      'SELECT id, owner_id, display_name, description, slug, icon_url, hosting_url, status, created_at, updated_at FROM websites WHERE slug = ?'
+      'SELECT id, owner_id, display_name, description, slug, pages_id, cf_project_name, cf_deployment_id, icon_url, hosting_url, status, created_at, updated_at FROM websites WHERE slug = ?'
     )
     .get(slug.toLowerCase().trim()) as WebsiteRow | undefined;
   return row ?? null;
@@ -99,31 +192,28 @@ export function listWebsitesByOwner(
   search?: string,
   reqHost?: string,
   reqProto?: string
-): WebsiteRow[] {
+): WebsiteSummaryView[] {
   const db = getDb();
   const trimmed = (search ?? '').trim().toLowerCase();
   const rows = trimmed
     ? (db
         .prepare(
-          `SELECT id, owner_id, display_name, description, slug, icon_url, hosting_url, status, created_at, updated_at
+          `SELECT id, owner_id, display_name, description, slug, pages_id, cf_project_name, cf_deployment_id, icon_url, hosting_url, status, created_at, updated_at
            FROM websites
-           WHERE owner_id = ? AND (LOWER(display_name) LIKE ? OR LOWER(slug) LIKE ? OR LOWER(description) LIKE ?)
+           WHERE owner_id = ? AND (LOWER(display_name) LIKE ? OR LOWER(slug) LIKE ? OR LOWER(description) LIKE ? OR LOWER(hosting_url) LIKE ?)
            ORDER BY datetime(updated_at) DESC, id DESC`
         )
-        .all(ownerId, `%${trimmed}%`, `%${trimmed}%`, `%${trimmed}%`) as WebsiteRow[])
+        .all(ownerId, `%${trimmed}%`, `%${trimmed}%`, `%${trimmed}%`, `%${trimmed}%`) as WebsiteRow[])
     : (db
         .prepare(
-          `SELECT id, owner_id, display_name, description, slug, icon_url, hosting_url, status, created_at, updated_at
+          `SELECT id, owner_id, display_name, description, slug, pages_id, cf_project_name, cf_deployment_id, icon_url, hosting_url, status, created_at, updated_at
            FROM websites
            WHERE owner_id = ?
            ORDER BY datetime(updated_at) DESC, id DESC`
         )
         .all(ownerId) as WebsiteRow[]);
 
-  return rows.map((row) => ({
-    ...row,
-    hosting_url: buildHostingUrl(row.slug, reqHost, reqProto),
-  }));
+  return rows.map((row) => enrichWebsiteRow(row, reqHost, reqProto));
 }
 
 export function getWebsiteByIdForOwner(
@@ -135,7 +225,7 @@ export function getWebsiteByIdForOwner(
   const db = getDb();
   const website = db
     .prepare(
-      'SELECT id, owner_id, display_name, description, slug, icon_url, hosting_url, status, created_at, updated_at FROM websites WHERE id = ? AND owner_id = ?'
+      'SELECT id, owner_id, display_name, description, slug, pages_id, cf_project_name, cf_deployment_id, icon_url, hosting_url, status, created_at, updated_at FROM websites WHERE id = ? AND owner_id = ?'
     )
     .get(websiteId, ownerId) as WebsiteRow | undefined;
 
@@ -154,20 +244,28 @@ export function getWebsiteByIdForOwner(
     .all(website.id) as WebsiteVersionRow[];
 
   const settings = getWebsiteSettingsMap(website.id);
-  const hostingUrl = buildHostingUrl(website.slug, reqHost, reqProto);
+  const enriched = enrichWebsiteRow(website, reqHost, reqProto);
+  const localUrl = buildLocalHostingUrl(website.slug, reqHost, reqProto);
   const previewToken = createSitePreviewToken(website.id, website.owner_id);
 
+  // If paused or private, owner preview uses authenticated local preview_token; otherwise open the live hosting_url
+  const previewUrl =
+    website.status === 'paused' || settings.visibility === 'private'
+      ? `${localUrl}/?preview_token=${encodeURIComponent(previewToken)}`
+      : enriched.hosting_provider === 'cloudflare_pages'
+        ? enriched.hosting_url
+        : `${localUrl}/?preview_token=${encodeURIComponent(previewToken)}`;
+
   return {
-    ...website,
-    hosting_url: hostingUrl,
-    preview_url: `${hostingUrl}/?preview_token=${encodeURIComponent(previewToken)}`,
+    ...enriched,
+    preview_url: previewUrl,
     files,
     versions,
     settings,
   };
 }
 
-export function createWebsite(params: {
+export async function createWebsite(params: {
   ownerId: number;
   displayName: string;
   description: string;
@@ -178,7 +276,7 @@ export function createWebsite(params: {
   iconFile?: { buffer: Buffer; originalname: string } | null;
   reqHost?: string;
   reqProto?: string;
-}): WebsiteDetail {
+}): Promise<WebsiteDetail> {
   const nameCheck = validateDisplayName(params.displayName);
   if (!nameCheck.valid) throw new Error(nameCheck.error);
 
@@ -192,6 +290,12 @@ export function createWebsite(params: {
     throw new Error('Website URL already exists. Please choose a different URL name.');
   }
 
+  if (shouldUseCloudflarePages() && !isCloudflarePagesConfigured()) {
+    throw new Error(
+      'Cloudflare Pages is enabled, but CF_ACCOUNT_ID and CF_API_TOKEN are missing.'
+    );
+  }
+
   const extractedFiles = extractUploadedWebsiteFiles(
     params.siteFileBuffer,
     params.siteFileName,
@@ -199,15 +303,23 @@ export function createWebsite(params: {
   );
 
   const db = getDb();
-  const hostingUrl = buildHostingUrl(slugCheck.normalized, params.reqHost, params.reqProto);
+  const pagesId = generatePagesShortId(6);
+  const initialHostingUrl = buildLocalHostingUrl(slugCheck.normalized, params.reqHost, params.reqProto);
 
   const websiteId = db.transaction(() => {
     const insertSite = db
       .prepare(
-        `INSERT INTO websites (owner_id, display_name, description, slug, icon_url, hosting_url, status)
-         VALUES (?, ?, ?, ?, NULL, ?, 'published')`
+        `INSERT INTO websites (owner_id, display_name, description, slug, pages_id, icon_url, hosting_url, status)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, 'published')`
       )
-      .run(params.ownerId, nameCheck.value, descCheck.value, slugCheck.normalized, hostingUrl);
+      .run(
+        params.ownerId,
+        nameCheck.value,
+        descCheck.value,
+        slugCheck.normalized,
+        pagesId,
+        initialHostingUrl
+      );
 
     const newId = Number(insertSite.lastInsertRowid);
 
@@ -245,8 +357,9 @@ export function createWebsite(params: {
         'INSERT INTO website_versions (website_id, version_number, storage_location) VALUES (?, ?, ?)'
       ).run(websiteId, 1, `sites/${websiteId}/versions/v1`);
     })();
+
+    await maybeDeployToCloudflarePages(websiteId);
   } catch (err) {
-    // Clean up orphaned record and storage if bundle write fails
     db.prepare('DELETE FROM websites WHERE id = ?').run(websiteId);
     storageProvider.deleteWebsiteStorage(websiteId, null);
     throw err;
@@ -259,7 +372,7 @@ export function createWebsite(params: {
   return created;
 }
 
-export function updateWebsiteInfo(params: {
+export async function updateWebsiteInfo(params: {
   websiteId: number;
   ownerId: number;
   displayName?: string;
@@ -268,7 +381,7 @@ export function updateWebsiteInfo(params: {
   status?: 'published' | 'paused' | 'draft';
   reqHost?: string;
   reqProto?: string;
-}): WebsiteDetail {
+}): Promise<WebsiteDetail> {
   const existing = getWebsiteByIdForOwner(params.websiteId, params.ownerId, params.reqHost, params.reqProto);
   if (!existing) {
     throw new Error('Website not found or access denied.');
@@ -306,7 +419,10 @@ export function updateWebsiteInfo(params: {
     nextStatus = params.status;
   }
 
-  const nextHostingUrl = buildHostingUrl(nextSlug, params.reqHost, params.reqProto);
+  const nextHostingUrl =
+    existing.hosting_provider === 'cloudflare_pages'
+      ? buildPagesDevUrl(nextSlug, existing.pages_id)
+      : buildLocalHostingUrl(nextSlug, params.reqHost, params.reqProto);
 
   const db = getDb();
   db.prepare(
@@ -315,17 +431,21 @@ export function updateWebsiteInfo(params: {
      WHERE id = ? AND owner_id = ?`
   ).run(nextName, nextDescription, nextSlug, nextHostingUrl, nextStatus, existing.id, params.ownerId);
 
+  if (nextSlug !== existing.slug || nextStatus !== existing.status) {
+    await maybeDeployToCloudflarePages(existing.id);
+  }
+
   return getWebsiteByIdForOwner(existing.id, params.ownerId, params.reqHost, params.reqProto)!;
 }
 
-export function updateWebsiteIcon(params: {
+export async function updateWebsiteIcon(params: {
   websiteId: number;
   ownerId: number;
   iconBuffer: Buffer;
   originalName: string;
   reqHost?: string;
   reqProto?: string;
-}): WebsiteDetail {
+}): Promise<WebsiteDetail> {
   const existing = getWebsiteByIdForOwner(params.websiteId, params.ownerId, params.reqHost, params.reqProto);
   if (!existing) {
     throw new Error('Website not found or access denied.');
@@ -341,10 +461,12 @@ export function updateWebsiteIcon(params: {
     params.ownerId
   );
 
+  await maybeDeployToCloudflarePages(existing.id);
+
   return getWebsiteByIdForOwner(existing.id, params.ownerId, params.reqHost, params.reqProto)!;
 }
 
-export function replaceWebsiteBundle(params: {
+export async function replaceWebsiteBundle(params: {
   websiteId: number;
   ownerId: number;
   fileBuffer: Buffer;
@@ -352,7 +474,7 @@ export function replaceWebsiteBundle(params: {
   fileMime?: string;
   reqHost?: string;
   reqProto?: string;
-}): WebsiteDetail {
+}): Promise<WebsiteDetail> {
   const existing = getWebsiteByIdForOwner(params.websiteId, params.ownerId, params.reqHost, params.reqProto);
   if (!existing) {
     throw new Error('Website not found or access denied.');
@@ -385,6 +507,8 @@ export function replaceWebsiteBundle(params: {
     );
   })();
 
+  await maybeDeployToCloudflarePages(existing.id);
+
   return getWebsiteByIdForOwner(existing.id, params.ownerId, params.reqHost, params.reqProto)!;
 }
 
@@ -409,14 +533,14 @@ export function getWebsiteSourceFile(params: {
   return { filePath: targetRel, content, editableFiles };
 }
 
-export function saveWebsiteSourceFile(params: {
+export async function saveWebsiteSourceFile(params: {
   websiteId: number;
   ownerId: number;
   filePath?: string;
   content: string;
   reqHost?: string;
   reqProto?: string;
-}): WebsiteDetail {
+}): Promise<WebsiteDetail> {
   const existing = getWebsiteByIdForOwner(params.websiteId, params.ownerId, params.reqHost, params.reqProto);
   if (!existing) {
     throw new Error('Website not found or access denied.');
@@ -455,16 +579,18 @@ export function saveWebsiteSourceFile(params: {
     db.prepare(`UPDATE websites SET updated_at = datetime('now') WHERE id = ?`).run(existing.id);
   })();
 
+  await maybeDeployToCloudflarePages(existing.id);
+
   return getWebsiteByIdForOwner(existing.id, params.ownerId, params.reqHost, params.reqProto)!;
 }
 
-export function restoreWebsiteVersion(params: {
+export async function restoreWebsiteVersion(params: {
   websiteId: number;
   ownerId: number;
   versionNumber: number;
   reqHost?: string;
   reqProto?: string;
-}): WebsiteDetail {
+}): Promise<WebsiteDetail> {
   const existing = getWebsiteByIdForOwner(params.websiteId, params.ownerId, params.reqHost, params.reqProto);
   if (!existing) {
     throw new Error('Website not found or access denied.');
@@ -502,16 +628,18 @@ export function restoreWebsiteVersion(params: {
     );
   })();
 
+  await maybeDeployToCloudflarePages(existing.id);
+
   return getWebsiteByIdForOwner(existing.id, params.ownerId, params.reqHost, params.reqProto)!;
 }
 
-export function updateWebsiteSettings(params: {
+export async function updateWebsiteSettings(params: {
   websiteId: number;
   ownerId: number;
   settings: Record<string, string>;
   reqHost?: string;
   reqProto?: string;
-}): WebsiteDetail {
+}): Promise<WebsiteDetail> {
   const existing = getWebsiteByIdForOwner(params.websiteId, params.ownerId, params.reqHost, params.reqProto);
   if (!existing) {
     throw new Error('Website not found or access denied.');
@@ -563,19 +691,43 @@ export function updateWebsiteSettings(params: {
     db.prepare(`UPDATE websites SET updated_at = datetime('now') WHERE id = ?`).run(existing.id);
   })();
 
+  await maybeDeployToCloudflarePages(existing.id);
+
   return getWebsiteByIdForOwner(existing.id, params.ownerId, params.reqHost, params.reqProto)!;
 }
 
-export function deleteWebsite(websiteId: number, ownerId: number): boolean {
+export async function syncWebsiteToCloudflarePages(
+  websiteId: number,
+  ownerId: number,
+  reqHost?: string,
+  reqProto?: string
+): Promise<WebsiteDetail> {
+  const existing = getWebsiteByIdForOwner(websiteId, ownerId, reqHost, reqProto);
+  if (!existing) {
+    throw new Error('Website not found or access denied.');
+  }
+  if (!isCloudflarePagesConfigured()) {
+    throw new Error(
+      'Cloudflare Pages credentials are not configured yet. Add CF_ACCOUNT_ID and CF_API_TOKEN to your server environment.'
+    );
+  }
+  await maybeDeployToCloudflarePages(existing.id);
+  return getWebsiteByIdForOwner(existing.id, ownerId, reqHost, reqProto)!;
+}
+
+export async function deleteWebsite(websiteId: number, ownerId: number): Promise<boolean> {
   const db = getDb();
   const existing = db
-    .prepare('SELECT id, icon_url FROM websites WHERE id = ? AND owner_id = ?')
-    .get(websiteId, ownerId) as { id: number; icon_url: string | null } | undefined;
+    .prepare('SELECT id, icon_url, cf_project_name FROM websites WHERE id = ? AND owner_id = ?')
+    .get(websiteId, ownerId) as
+    | { id: number; icon_url: string | null; cf_project_name: string | null }
+    | undefined;
 
   if (!existing) {
     return false;
   }
 
+  await deleteCloudflarePagesProject(existing.cf_project_name);
   db.prepare('DELETE FROM websites WHERE id = ? AND owner_id = ?').run(websiteId, ownerId);
   storageProvider.deleteWebsiteStorage(websiteId, existing.icon_url);
   return true;

@@ -193,6 +193,15 @@ export async function restoreWebsiteVersionRequest(
   return data.website;
 }
 
+export async function publishWebsiteToPagesRequest(id: number): Promise<WebsiteDetail> {
+  const res = await fetch(`/api/websites/${id}/publish-pages`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+  const data = await handleJsonResponse<{ website: WebsiteDetail }>(res);
+  return data.website;
+}
+
 export async function deleteWebsiteRequest(id: number): Promise<void> {
   const res = await fetch(`/api/websites/${id}`, {
     method: 'DELETE',

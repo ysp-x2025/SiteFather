@@ -81,6 +81,18 @@ Site Father is a Telegram Bot + Telegram Mini App + Public Static Website Hostin
 
 ---
 
+## Cloudflare Pages (`https://<name>-<id>.pages.dev`) Setup
+
+Site Father supports publishing websites directly to `https://<name>-<id>.pages.dev` via the Cloudflare Pages Direct Upload API:
+
+1. Find your **Cloudflare Account ID** in the Cloudflare Dashboard URL or **Workers & Pages -> Overview** right sidebar.
+2. Create an API Token at **My Profile -> API Tokens -> Create Token -> Custom Token** with permission:
+   - **Account** -> **Cloudflare Pages** -> **Edit**
+3. Set `CF_ACCOUNT_ID` and `CF_API_TOKEN` in your `.env` (or AI Studio Secrets) and restart the server.
+4. Every newly created or synced website will deploy automatically to `https://<slug>-<id>.pages.dev`.
+
+---
+
 ## Production Deployment (Docker + HTTPS + Domain)
 
 1. **Docker Compose**:

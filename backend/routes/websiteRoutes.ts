@@ -16,6 +16,7 @@ import {
   replaceWebsiteBundle,
   restoreWebsiteVersion,
   saveWebsiteSourceFile,
+  syncWebsiteToCloudflarePages,
   updateWebsiteIcon,
   updateWebsiteInfo,
   updateWebsiteSettings,
@@ -115,7 +116,7 @@ export function createWebsiteRouter(): express.Router {
       { name: 'siteFile', maxCount: 1 },
       { name: 'icon', maxCount: 1 },
     ]),
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const user = req.authUser!;
       const filesMap = (req.files as Record<string, Express.Multer.File[]> | undefined) || {};
       const siteFile = filesMap.siteFile?.[0];
@@ -128,7 +129,7 @@ export function createWebsiteRouter(): express.Router {
       try {
         validateUploadedIcon(iconFile);
         const { reqHost, reqProto } = getRequestOriginParts(req);
-        const website = createWebsite({
+        const website = await createWebsite({
           ownerId: user.id,
           displayName: String(req.body?.displayName ?? ''),
           description: String(req.body?.description ?? ''),
@@ -165,7 +166,7 @@ export function createWebsiteRouter(): express.Router {
   });
 
   // PATCH /api/websites/:id
-  router.patch('/:id', (req: AuthenticatedRequest, res) => {
+  router.patch('/:id', async (req: AuthenticatedRequest, res) => {
     const user = req.authUser!;
     const websiteId = Number.parseInt(req.params.id, 10);
     if (!Number.isFinite(websiteId)) {
@@ -173,7 +174,7 @@ export function createWebsiteRouter(): express.Router {
     }
     try {
       const { reqHost, reqProto } = getRequestOriginParts(req);
-      const website = updateWebsiteInfo({
+      const website = await updateWebsiteInfo({
         websiteId,
         ownerId: user.id,
         displayName: req.body?.displayName,
@@ -191,40 +192,62 @@ export function createWebsiteRouter(): express.Router {
     }
   });
 
-  // POST /api/websites/:id/icon
-  router.post('/:id/icon', uploadRateLimiter, upload.single('icon'), (req: AuthenticatedRequest, res) => {
+  // POST /api/websites/:id/publish-pages
+  router.post('/:id/publish-pages', async (req: AuthenticatedRequest, res) => {
     const user = req.authUser!;
     const websiteId = Number.parseInt(req.params.id, 10);
     if (!Number.isFinite(websiteId)) {
       return res.status(400).json({ error: 'Invalid website ID.' });
     }
-    if (!req.file) {
-      return res.status(400).json({ error: 'Please select an icon image file.' });
-    }
     try {
-      validateUploadedIcon(req.file);
       const { reqHost, reqProto } = getRequestOriginParts(req);
-      const website = updateWebsiteIcon({
-        websiteId,
-        ownerId: user.id,
-        iconBuffer: req.file.buffer,
-        originalName: req.file.originalname,
-        reqHost,
-        reqProto,
-      });
+      const website = await syncWebsiteToCloudflarePages(websiteId, user.id, reqHost, reqProto);
       return res.json({ website });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to update icon.';
+      const message = err instanceof Error ? err.message : 'Failed to publish to Cloudflare Pages.';
       return res.status(message.includes('not found') ? 404 : 400).json({ error: message });
     }
   });
+
+  // POST /api/websites/:id/icon
+  router.post(
+    '/:id/icon',
+    uploadRateLimiter,
+    upload.single('icon'),
+    async (req: AuthenticatedRequest, res) => {
+      const user = req.authUser!;
+      const websiteId = Number.parseInt(req.params.id, 10);
+      if (!Number.isFinite(websiteId)) {
+        return res.status(400).json({ error: 'Invalid website ID.' });
+      }
+      if (!req.file) {
+        return res.status(400).json({ error: 'Please select an icon image file.' });
+      }
+      try {
+        validateUploadedIcon(req.file);
+        const { reqHost, reqProto } = getRequestOriginParts(req);
+        const website = await updateWebsiteIcon({
+          websiteId,
+          ownerId: user.id,
+          iconBuffer: req.file.buffer,
+          originalName: req.file.originalname,
+          reqHost,
+          reqProto,
+        });
+        return res.json({ website });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to update icon.';
+        return res.status(message.includes('not found') ? 404 : 400).json({ error: message });
+      }
+    }
+  );
 
   // POST /api/websites/:id/upload
   router.post(
     '/:id/upload',
     uploadRateLimiter,
     upload.single('siteFile'),
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const user = req.authUser!;
       const websiteId = Number.parseInt(req.params.id, 10);
       if (!Number.isFinite(websiteId)) {
@@ -235,7 +258,7 @@ export function createWebsiteRouter(): express.Router {
       }
       try {
         const { reqHost, reqProto } = getRequestOriginParts(req);
-        const website = replaceWebsiteBundle({
+        const website = await replaceWebsiteBundle({
           websiteId,
           ownerId: user.id,
           fileBuffer: req.file.buffer,
@@ -270,7 +293,7 @@ export function createWebsiteRouter(): express.Router {
   });
 
   // PUT /api/websites/:id/source
-  router.put('/:id/source', (req: AuthenticatedRequest, res) => {
+  router.put('/:id/source', async (req: AuthenticatedRequest, res) => {
     const user = req.authUser!;
     const websiteId = Number.parseInt(req.params.id, 10);
     if (!Number.isFinite(websiteId)) {
@@ -280,7 +303,7 @@ export function createWebsiteRouter(): express.Router {
     const filePath = typeof req.body?.filePath === 'string' ? req.body.filePath : 'index.html';
     try {
       const { reqHost, reqProto } = getRequestOriginParts(req);
-      const website = saveWebsiteSourceFile({
+      const website = await saveWebsiteSourceFile({
         websiteId,
         ownerId: user.id,
         filePath,
@@ -337,7 +360,7 @@ export function createWebsiteRouter(): express.Router {
   });
 
   // POST /api/websites/:id/versions/:versionNumber/restore
-  router.post('/:id/versions/:versionNumber/restore', (req: AuthenticatedRequest, res) => {
+  router.post('/:id/versions/:versionNumber/restore', async (req: AuthenticatedRequest, res) => {
     const user = req.authUser!;
     const websiteId = Number.parseInt(req.params.id, 10);
     const versionNumber = Number.parseInt(req.params.versionNumber, 10);
@@ -346,7 +369,7 @@ export function createWebsiteRouter(): express.Router {
     }
     try {
       const { reqHost, reqProto } = getRequestOriginParts(req);
-      const website = restoreWebsiteVersion({
+      const website = await restoreWebsiteVersion({
         websiteId,
         ownerId: user.id,
         versionNumber,
@@ -387,7 +410,7 @@ export function createWebsiteRouter(): express.Router {
   });
 
   // PUT /api/websites/:id/settings
-  router.put('/:id/settings', (req: AuthenticatedRequest, res) => {
+  router.put('/:id/settings', async (req: AuthenticatedRequest, res) => {
     const user = req.authUser!;
     const websiteId = Number.parseInt(req.params.id, 10);
     if (!Number.isFinite(websiteId)) {
@@ -395,7 +418,7 @@ export function createWebsiteRouter(): express.Router {
     }
     try {
       const { reqHost, reqProto } = getRequestOriginParts(req);
-      const website = updateWebsiteSettings({
+      const website = await updateWebsiteSettings({
         websiteId,
         ownerId: user.id,
         settings: req.body?.settings && typeof req.body.settings === 'object' ? req.body.settings : req.body,
@@ -410,13 +433,13 @@ export function createWebsiteRouter(): express.Router {
   });
 
   // DELETE /api/websites/:id
-  router.delete('/:id', (req: AuthenticatedRequest, res) => {
+  router.delete('/:id', async (req: AuthenticatedRequest, res) => {
     const user = req.authUser!;
     const websiteId = Number.parseInt(req.params.id, 10);
     if (!Number.isFinite(websiteId)) {
       return res.status(400).json({ error: 'Invalid website ID.' });
     }
-    const deleted = deleteWebsite(websiteId, user.id);
+    const deleted = await deleteWebsite(websiteId, user.id);
     if (!deleted) {
       return res.status(404).json({ error: 'Website not found.' });
     }
