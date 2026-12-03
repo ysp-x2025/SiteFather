@@ -2,7 +2,7 @@ node_modules/
 build/
 dist/
 coverage/
-storage/
+/storage/
 .DS_Store
 *.log
 .env*
